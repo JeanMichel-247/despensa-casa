@@ -1006,9 +1006,7 @@
         .catch(() => {
           updateStorageBadge();
         });
-      if (state.settings && state.settings.sheetsUrl) {
-        pushToGoogleSheets(false);
-      }
+
     }
 
     async function pushToGoogleSheets(showFeedback = true) {
@@ -1044,7 +1042,85 @@
       }
     }
 
-    async function pullFromGoogleSheets() {
+    async function syncItemToSheets(item, movement = null) {
+      const url = (state.settings && state.settings.sheetsUrl || '').trim();
+      if (!url || !item) return;
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'upsert_item',
+            item: {
+              id: item.id,
+              name: item.name,
+              barcode: item.barcode || '',
+              category: item.category,
+              qty: item.qty,
+              unit: item.unit,
+              expiry: normalizeDateISO(item.expiry),
+              addedAt: normalizeDateISO(item.addedAt),
+              depletedAt: normalizeDateISO(item.depletedAt),
+              image: (item.image && item.image.length <= 48000) ? item.image : ''
+            },
+            movement
+          })
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json().catch(() => null);
+        if (data && Array.isArray(data.items)) {
+          applyRemoteData(data);
+        }
+        updateSheetsStatusBadge(true);
+      } catch (err) {
+        updateSheetsStatusBadge(false, true);
+      }
+    }
+
+    async function syncDeleteToSheets(itemId) {
+      const url = (state.settings && state.settings.sheetsUrl || '').trim();
+      if (!url || !itemId) return;
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action: 'delete_item', itemId })
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json().catch(() => null);
+        if (data && Array.isArray(data.items)) {
+          applyRemoteData(data);
+        }
+        updateSheetsStatusBadge(true);
+      } catch (err) {
+        updateSheetsStatusBadge(false, true);
+      }
+    }
+
+    function applyRemoteData(data) {
+      const imgMap = new Map(state.items.map((i) => [i.id, i.image]));
+      state.items = data.items.map((i) => ({
+        ...i,
+        qty: Number(i.qty) || 0,
+        expiry: normalizeDateISO(i.expiry),
+        addedAt: normalizeDateISO(i.addedAt),
+        depletedAt: normalizeDateISO(i.depletedAt),
+        image: i.image || imgMap.get(i.id) || ''
+      }));
+      if (Array.isArray(data.movements)) {
+        state.movements = data.movements.map((m) => ({
+          ...m,
+          date: normalizeDateISO(m.date)
+        }));
+      }
+      saveState();
+      syncItemToSheets(item, state.movements[0] || null);
+      renderInventory();
+      if (currentTab === 'sacar') renderDeductView();
+      if (currentTab === 'informe') renderReport();
+    }
+
+    async function pullFromGoogleSheets(showFeedback = true) {
       const url = (state.settings && state.settings.sheetsUrl || '').trim();
       if (!url) return;
       try {
@@ -1052,30 +1128,13 @@
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
         if (data && Array.isArray(data.items)) {
-          // Preserve local images for matching items
-          const imgMap = new Map(state.items.map((i) => [i.id, i.image]));
-          state.items = data.items.map((i) => ({
-            ...i,
-            qty: Number(i.qty) || 0,
-            expiry: normalizeDateISO(i.expiry),
-            addedAt: normalizeDateISO(i.addedAt),
-            depletedAt: normalizeDateISO(i.depletedAt),
-            image: i.image || imgMap.get(i.id) || ''
-          }));
-          if (Array.isArray(data.movements)) {
-            state.movements = data.movements.map((m) => ({
-              ...m,
-              date: normalizeDateISO(m.date)
-            }));
-          }
-          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
-          renderInventory();
+          applyRemoteData(data);
           updateSheetsStatusBadge(true);
-          showToast('Datos cargados desde Google Sheets.', 'success');
+          if (showFeedback) showToast('Datos sincronizados desde Google Sheets.', 'success');
         }
       } catch (err) {
         updateSheetsStatusBadge(false, true);
-        showToast('Error al leer desde Google Sheets. Verifica los permisos del Apps Script.', 'error');
+        if (showFeedback) showToast('Error al leer desde Google Sheets. Verifica los permisos del Apps Script.', 'error');
       }
     }
 
@@ -1144,6 +1203,7 @@
       if (idx === -1) return;
       const removed = state.items.splice(idx, 1)[0];
       saveState();
+      syncDeleteToSheets(itemId);
       renderInventory();
       if (currentTab === 'sacar') renderDeductView();
       if (currentTab === 'informe') renderReport();
@@ -2000,7 +2060,13 @@
       if (!state.settings) state.settings = {};
       if (!state.settings.sheetsUrl) state.settings.sheetsUrl = DEFAULT_SHEETS_URL;
       if (state.settings.sheetsUrl) {
-        await pullFromGoogleSheets();
+        await pullFromGoogleSheets(false);
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') pullFromGoogleSheets(false);
+        });
+        setInterval(() => {
+          if (document.visibilityState === 'visible') pullFromGoogleSheets(false);
+        }, 30000);
       }
       document.getElementById('add-expiry').value = addDaysISO(7);
       document.getElementById('report-month').value = currentMonthISO();
@@ -2110,7 +2176,9 @@
           });
         }
 
+        const editMov = (newQty !== oldQty) ? (state.movements[0] || null) : null;
         saveState();
+        syncItemToSheets(item, editMov);
         renderInventory();
         if (currentTab === 'sacar') renderDeductView();
         if (currentTab === 'informe') renderReport();
@@ -2308,7 +2376,10 @@
           showToast(`¡${name} guardado en el inventario!`, 'success');
         }
 
+        const targetItem = existing || state.items[0];
+        const latestMov = state.movements[0] || null;
         saveState();
+        syncItemToSheets(targetItem, latestMov);
         document.getElementById('add-product-form').reset();
         document.getElementById('add-expiry').value = addDaysISO(7);
         setAddImagePreview('', '');
