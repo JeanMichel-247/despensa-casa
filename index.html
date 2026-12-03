@@ -11,6 +11,7 @@
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <style>
     body {
       font-family: 'Inter', system-ui, -apple-system, sans-serif;
@@ -427,7 +428,7 @@
           <input id="report-month" type="month" class="px-3 py-2 rounded-xl border border-slate-200 text-sm font-medium bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500" />
           <button id="btn-export-csv" type="button" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition">
             <i data-lucide="download" class="w-4 h-4"></i>
-            <span>Exportar CSV</span>
+            <span>Exportar Excel (.xlsx)</span>
           </button>
         </div>
       </div>
@@ -2423,26 +2424,100 @@
         if (btn) adjustStock(btn.dataset.id, 1);
       });
       document.getElementById('btn-export-csv').addEventListener('click', () => {
-        const rows = [['Producto', 'Categoría', 'Cantidad', 'Unidad', 'Vencimiento', 'Estado']];
-        state.items.forEach((i) => {
-          rows.push([
-            `"${i.name.replace(/"/g, '""')}"`,
-            `"${i.category}"`,
-            i.qty,
-            i.unit,
-            i.expiry,
-            i.qty > 0 ? 'Disponible' : 'Agotado'
-          ]);
-        });
-        const csv = rows.map((r) => r.join(',')).join('\n');
-        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `informe-despensa-${document.getElementById('report-month').value}.csv`;
-        a.click();
-        URL.revokeObjectURL(url);
-        showToast('Informe CSV descargado.', 'success');
+        const selectedMonth = document.getElementById('report-month').value || currentMonthISO();
+        const threshold = Number(state.settings.alertDays) || 5;
+        const monthMovements = state.movements.filter((m) => m.date && m.date.startsWith(selectedMonth));
+        const depletedItems = state.items.filter(
+          (i) => i.qty <= 0 && (!i.depletedAt || i.depletedAt.startsWith(selectedMonth))
+        );
+        const remainingItems = state.items
+          .filter((i) => i.qty > 0)
+          .sort((a, b) => (a.expiry || '9999').localeCompare(b.expiry || '9999'));
+
+        if (window.XLSX) {
+          const wb = window.XLSX.utils.book_new();
+
+          const summaryRows = [
+            ['Informe Mensual DespensaCasa', selectedMonth],
+            [''],
+            ['Métrica', 'Valor'],
+            ['Artículos que se acabaron este mes', depletedItems.length],
+            ['Artículos disponibles actualmente', remainingItems.length],
+            ['Unidades totales en existencia', remainingItems.reduce((acc, i) => acc + Number(i.qty), 0)],
+            ['Movimientos registrados en el mes', monthMovements.length]
+          ];
+          const wsSummary = window.XLSX.utils.aoa_to_sheet(summaryRows);
+          window.XLSX.utils.book_append_sheet(wb, wsSummary, 'Resumen_Mensual');
+
+          const depletedRows = [['Producto', 'Categoría', 'Consumido en el mes', 'Unidad', 'Fecha en que se acabó']];
+          depletedItems.forEach((item) => {
+            const consumed = monthMovements
+              .filter((m) => m.itemId === item.id && m.type === 'salida')
+              .reduce((acc, m) => acc + Number(m.qty), 0);
+            depletedRows.push([
+              item.name,
+              item.category,
+              consumed || 'Todo',
+              item.unit,
+              formatDateES(item.depletedAt || todayISO())
+            ]);
+          });
+          window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(depletedRows), 'Se_Acabaron');
+
+          const remRows = [['Producto', 'Código de Barras', 'Categoría', 'Cantidad Actual', 'Unidad', 'Fecha Vencimiento', 'Días Restantes', 'Estado']];
+          remainingItems.forEach((item) => {
+            const d = daysUntil(item.expiry);
+            const estado = d < 0 ? 'Vencido' : d <= threshold ? 'Por vencer' : 'En buen estado';
+            remRows.push([
+              item.name,
+              item.barcode || '',
+              item.category,
+              item.qty,
+              item.unit,
+              formatDateES(item.expiry),
+              d === 999 ? '—' : d,
+              estado
+            ]);
+          });
+          window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(remRows), 'Existencias_Actuales');
+
+          const movRows = [['Fecha', 'Producto', 'Categoría', 'Movimiento', 'Cantidad', 'Unidad']];
+          monthMovements.forEach((m) => {
+            movRows.push([
+              formatDateES(m.date),
+              m.itemName,
+              m.category,
+              m.type === 'entrada' ? 'Entrada' : m.depleted ? 'Salida (Se acabó)' : 'Salida',
+              m.qty,
+              m.unit
+            ]);
+          });
+          window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(movRows), 'Movimientos_Mes');
+
+          window.XLSX.writeFile(wb, `informe-despensa-${selectedMonth}.xlsx`);
+          showToast('Informe mensual .xlsx descargado.', 'success');
+        } else {
+          const rows = [['Producto', 'Categoría', 'Cantidad', 'Unidad', 'Vencimiento', 'Estado']];
+          state.items.forEach((i) => {
+            rows.push([
+              `"${i.name.replace(/"/g, '""')}"`,
+              `"${i.category}"`,
+              i.qty,
+              i.unit,
+              i.expiry,
+              i.qty > 0 ? 'Disponible' : 'Agotado'
+            ]);
+          });
+          const csv = rows.map((r) => r.join(',')).join('\n');
+          const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `informe-despensa-${selectedMonth}.csv`;
+          a.click();
+          URL.revokeObjectURL(url);
+          showToast('Informe descargado.', 'success');
+        }
       });
 
       // Notifications & WhatsApp Modal
