@@ -791,16 +791,38 @@
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
     }
 
+    function normalizeDateISO(val) {
+      if (!val) return '';
+      const str = String(val).trim();
+      const isoMatch = str.match(/^(\d{4}-\d{2}-\d{2})/);
+      if (isoMatch) return isoMatch[1];
+      const dmyMatch = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+      if (dmyMatch) {
+        return `${dmyMatch[3]}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[1].padStart(2, '0')}`;
+      }
+      const parsed = new Date(str);
+      if (!isNaN(parsed.getTime())) {
+        const y = parsed.getFullYear();
+        const m = String(parsed.getMonth() + 1).padStart(2, '0');
+        const d = String(parsed.getDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+      }
+      return '';
+    }
+
     function daysUntil(dateStr) {
-      if (!dateStr) return 999;
+      const clean = normalizeDateISO(dateStr);
+      if (!clean) return 999;
       const now = new Date(todayISO() + 'T00:00:00');
-      const target = new Date(dateStr + 'T00:00:00');
-      return Math.round((target - now) / (1000 * 60 * 60 * 24));
+      const target = new Date(clean + 'T00:00:00');
+      const diff = Math.round((target - now) / (1000 * 60 * 60 * 24));
+      return isNaN(diff) ? 999 : diff;
     }
 
     function formatDateES(dateStr) {
-      if (!dateStr) return '—';
-      const [y, m, d] = dateStr.split('-');
+      const clean = normalizeDateISO(dateStr);
+      if (!clean) return '—';
+      const [y, m, d] = clean.split('-');
       return `${d}/${m}/${y}`;
     }
 
@@ -1034,10 +1056,16 @@
           state.items = data.items.map((i) => ({
             ...i,
             qty: Number(i.qty) || 0,
+            expiry: normalizeDateISO(i.expiry),
+            addedAt: normalizeDateISO(i.addedAt),
+            depletedAt: normalizeDateISO(i.depletedAt),
             image: imgMap.get(i.id) || ''
           }));
           if (Array.isArray(data.movements)) {
-            state.movements = data.movements;
+            state.movements = data.movements.map((m) => ({
+              ...m,
+              date: normalizeDateISO(m.date)
+            }));
           }
           try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
           renderInventory();
@@ -1104,7 +1132,7 @@
       document.getElementById('edit-category').value = item.category;
       document.getElementById('edit-qty').value = item.qty;
       document.getElementById('edit-unit').value = item.unit;
-      document.getElementById('edit-expiry').value = item.expiry || '';
+      document.getElementById('edit-expiry').value = normalizeDateISO(item.expiry) || '';
       setEditImagePreview(item.image || '');
       document.getElementById('edit-modal').classList.remove('hidden');
       lucide.createIcons();
