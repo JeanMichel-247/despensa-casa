@@ -1029,7 +1029,8 @@
               unit: i.unit,
               expiry: i.expiry || '',
               addedAt: i.addedAt || '',
-              depletedAt: i.depletedAt || ''
+              depletedAt: i.depletedAt || '',
+              image: (i.image && i.image.length <= 48000) ? i.image : ''
             })),
             movements: state.movements.slice(0, 200)
           })
@@ -1059,7 +1060,7 @@
             expiry: normalizeDateISO(i.expiry),
             addedAt: normalizeDateISO(i.addedAt),
             depletedAt: normalizeDateISO(i.depletedAt),
-            image: imgMap.get(i.id) || ''
+            image: i.image || imgMap.get(i.id) || ''
           }));
           if (Array.isArray(data.movements)) {
             state.movements = data.movements.map((m) => ({
@@ -1177,6 +1178,28 @@
         el.style.opacity = '0';
         setTimeout(() => el.remove(), 300);
       }, 3400);
+    }
+
+    function compressImageDataUrl(dataUrl, maxDim = 240, quality = 0.72) {
+      return new Promise((resolve) => {
+        if (!dataUrl || !dataUrl.startsWith('data:image')) return resolve(dataUrl || '');
+        const img = new Image();
+        img.onload = () => {
+          const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+          const w = Math.max(1, Math.round(img.width * scale));
+          const h = Math.max(1, Math.round(img.height * scale));
+          const c = document.createElement('canvas');
+          c.width = w;
+          c.height = h;
+          const ctx = c.getContext('2d');
+          ctx.drawImage(img, 0, 0, w, h);
+          let out = c.toDataURL('image/jpeg', quality);
+          if (out.length > 45000) out = c.toDataURL('image/jpeg', 0.48);
+          resolve(out);
+        };
+        img.onerror = () => resolve(dataUrl);
+        img.src = dataUrl;
+      });
     }
 
     function escapeHTML(str) {
@@ -1572,8 +1595,10 @@
       canvas.height = video.videoHeight || 480;
       const ctx = canvas.getContext('2d');
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
-      setAddImagePreview(dataUrl, 'Foto capturada desde la cámara');
+      const rawUrl = canvas.toDataURL('image/jpeg', 0.8);
+      compressImageDataUrl(rawUrl).then((dataUrl) => {
+        setAddImagePreview(dataUrl, 'Foto capturada desde la cámara');
+      });
       showToast('Foto capturada. Completa cantidad y fecha de vencimiento para guardar.', 'success');
     }
 
@@ -2042,7 +2067,10 @@
         const file = e.target.files[0];
         if (!file) return;
         const reader = new FileReader();
-        reader.onload = (ev) => setEditImagePreview(ev.target.result);
+        reader.onload = async (ev) => {
+          const compressed = await compressImageDataUrl(ev.target.result);
+          setEditImagePreview(compressed);
+        };
         reader.readAsDataURL(file);
       });
       document.getElementById('edit-product-form').addEventListener('submit', (e) => {
@@ -2178,7 +2206,8 @@
         const reader = new FileReader();
         reader.onload = async (ev) => {
           const dataUrl = ev.target.result;
-          setAddImagePreview(dataUrl, `Imagen cargada: ${file.name}`);
+          const compressedUrl = await compressImageDataUrl(dataUrl);
+          setAddImagePreview(compressedUrl, `Imagen cargada: ${file.name}`);
           // Try detecting barcode from the uploaded/captured photo (native + ZXing)
           let foundCode = '';
           if ('BarcodeDetector' in window) {
